@@ -11,6 +11,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.call.HttpClientCall
 import io.ktor.client.plugins.HttpClientPlugin
 import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
 import io.ktor.client.request.HttpSendPipeline
 import io.ktor.client.request.header
@@ -269,6 +270,16 @@ class Ubiquache private constructor(
 	 */
 	suspend fun clearCache(url: String, isPrefix: Boolean = false) {
 		getCacheManager().clearCache(url, isPrefix)
+	}
+
+
+	/**
+	 * Synchronously check if a request exists in the Cache.
+	 * Does not validate whether the cache entry has already expired.
+	 */
+	fun hasCached(requestData: HttpRequestData): Boolean {
+		val cacheHandle = getCacheManager().obtainCacheHandle(requestData)
+		return cacheHandle.cachedFilesExist()
 	}
 
 	/**
