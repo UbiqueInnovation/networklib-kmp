@@ -71,11 +71,18 @@ internal class CacheManager(
 		return Path(cacheDirectory, "$cacheTag.body")
 	}
 
-	suspend inline fun <R> withLock(handle: CacheHandle, block: () -> R): R {
-		return tagLock.withLock(handle.cacheTag) {
-			block()
-		}
-	}
+
+	/** Ensure that only one request for a specific cache tag is active at one time */
+	suspend inline fun <R> withSingleFlight(handle: CacheHandle, block: () -> R): R =
+		tagLock.withSingleFlight(handle.cacheTag, block)
+
+	/**
+	 * Protect access to the cache entry and the associated files.
+	 *
+	 * Lock order: when using both withSingleFlight and withCacheEntry, acquire single flight lock first.
+	 */
+	suspend inline fun <R> withCacheEntryLock(handle: CacheHandle, block: () -> R): R =
+		tagLock.withCacheEntryLock(handle.cacheTag, block)
 
 	/**
 	 * Store the response if it qualifies for caching. Returns a response instance that can be used further.
@@ -249,7 +256,7 @@ internal class CacheManager(
 	 * Remove the cached file and its data in the cache database.
 	 */
 	private suspend fun removeCachedResource(cacheTag: String) {
-		tagLock.withLock(cacheTag) {
+		tagLock.withCacheEntryLock(cacheTag) {
 			// delete database record
 			database.remove(cacheTag)
 			// delete files

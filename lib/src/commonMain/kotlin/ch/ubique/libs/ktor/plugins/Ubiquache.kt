@@ -81,10 +81,10 @@ class Ubiquache private constructor(
 				val requestData = context.build()
 				val cacheHandle = cacheManager.obtainCacheHandle(requestData)
 				context.attributes.put(attributeKeyCacheHandle, cacheHandle)
+				val now = now()
 
-				cacheManager.withLock(cacheHandle) {
-					val now = now()
-					if (CacheControlValue.ONLY_IF_CACHED in cacheControl) {
+				if (CacheControlValue.ONLY_IF_CACHED in cacheControl) {
+					cacheManager.withCacheEntryLock(cacheHandle) {
 						// force cached response, do not make network request
 						if (cacheHandle.hasValidCachedResource(cacheControl, now)) {
 							val cachedResponse = cacheManager.getCachedResponse(cacheHandle, scope, requestData, cacheStatusHitHeader(cacheHandle.getTTL(now)))
@@ -92,47 +92,51 @@ class Ubiquache private constructor(
 						} else {
 							proceedWithCachedResourceNotFound(scope)
 						}
-						return@intercept
-					} else {
+					}
+					return@intercept
+				}
+
+				cacheManager.withSingleFlight(cacheHandle) {
+					cacheManager.withCacheEntryLock(cacheHandle) {
 						cacheHandle.updateLastAccessed()
+						if (CacheControlValue.NO_CACHE in cacheControl) {
+							context.attributes.put(attributeKeyCacheStatusForwardReason, CacheStatusForwardReason.REQUEST)
+						} else if (cacheHandle.shouldBeRefreshedButIsNotExpired()) {
+							// valid resource in cache, but should be refreshed, fallback to cached resource on network error
+							context.attributes.put(attributeKeyUseCacheOnFailure, true)
+							context.attributes.put(attributeKeyCacheStatusForwardReason, CacheStatusForwardReason.MISS)
+							context.withCacheHeader(cacheHandle)
+						} else if (cacheHandle.hasValidCachedResource(cacheControl, now)) {
+							// cache hit
+							val cachedResponse = cacheManager.getCachedResponse(cacheHandle, scope, requestData, cacheStatusHitHeader(cacheHandle.getTTL(now)))
+							proceedWithCache(cachedResponse.call)
+							return@intercept
+						} else if (cacheHandle.cachedFilesExist()) {
+							// expired response; forward and add validators when available
+							context.attributes.put(attributeKeyCacheStatusForwardReason, CacheStatusForwardReason.STALE)
+							context.withCacheHeader(cacheHandle)
+						} else {
+							// cold cache miss
+							context.attributes.put(attributeKeyCacheStatusForwardReason, CacheStatusForwardReason.MISS)
+							context.withCacheHeader(cacheHandle)
+						}
 					}
-
-					if (CacheControlValue.NO_CACHE in cacheControl) {
-						context.attributes.put(attributeKeyCacheStatusForwardReason, CacheStatusForwardReason.REQUEST)
-					} else if (cacheHandle.shouldBeRefreshedButIsNotExpired()) {
-						// valid resource in cache, but should be refreshed, fallback to cached resource on network error
-						context.attributes.put(attributeKeyUseCacheOnFailure, true)
-						context.attributes.put(attributeKeyCacheStatusForwardReason, CacheStatusForwardReason.MISS)
-						context.withCacheHeader(cacheHandle)
-					} else if (cacheHandle.hasValidCachedResource(cacheControl, now)) {
-						// cache hit
-						val cachedResponse = cacheManager.getCachedResponse(cacheHandle, scope, requestData, cacheStatusHitHeader(cacheHandle.getTTL(now)))
-						proceedWithCache(cachedResponse.call)
-						return@intercept
-					} else if (cacheHandle.cachedFilesExist()) {
-						// expired response; forward and add validators when available
-						context.attributes.put(attributeKeyCacheStatusForwardReason, CacheStatusForwardReason.STALE)
-						context.withCacheHeader(cacheHandle)
-					} else {
-						// cold cache miss
-						context.attributes.put(attributeKeyCacheStatusForwardReason, CacheStatusForwardReason.MISS)
-						context.withCacheHeader(cacheHandle)
-					}
-
 					try {
 						proceed()
 					} catch (e: Throwable) {
 						val now = now()
-						if (context.attributes.getOrNull(attributeKeyUseCacheOnFailure) == true && cacheHandle.hasValidCachedResource(cacheControl, now)) {
-							val cachedResponse = cacheManager.getCachedResponse(
-								cacheHandle,
-								scope,
-								requestData,
-								cacheStatusForwardHeader(CacheStatusForwardReason.MISS),
-							)
-							proceedWithCache(cachedResponse.call)
-						} else {
-							throw e
+						cacheManager.withCacheEntryLock(cacheHandle) {
+							if (context.attributes.getOrNull(attributeKeyUseCacheOnFailure) == true && cacheHandle.hasValidCachedResource(cacheControl, now)) {
+								val cachedResponse = cacheManager.getCachedResponse(
+									cacheHandle,
+									scope,
+									requestData,
+									cacheStatusForwardHeader(CacheStatusForwardReason.MISS),
+								)
+								proceedWithCache(cachedResponse.call)
+							} else {
+								throw e
+							}
 						}
 					}
 				}
@@ -144,43 +148,45 @@ class Ubiquache private constructor(
 				val useCacheOnFailure = requestAttributes.getOrNull(attributeKeyUseCacheOnFailure) == true
 				val forwardReason = requestAttributes.getOrNull(attributeKeyCacheStatusForwardReason) ?: CacheStatusForwardReason.MISS
 
-				if (useCacheOnFailure && response.status.value in 500..599) {
-					val cachedResponse = cacheManager.getCachedResponse(
-						cacheHandle,
-						scope,
-						response.request.toHttpRequestData(),
-						cacheStatusForwardHeader(forwardReason),
-					)
-					response.complete()
-					proceedWith(cachedResponse)
-					return@intercept
-				}
-
-				if (response.status == HttpStatusCode.NotModified && response.request.expectNotModified()) {
-					cacheManager.updateCacheHeaders(cacheHandle, response)
-					val cachedResponse = cacheManager.getCachedResponse(
-						cacheHandle,
-						scope,
-						response.request.toHttpRequestData(),
-						cacheStatusForwardHeader(forwardReason, response.status.value),
-					)
-					response.complete()
-					proceedWith(cachedResponse)
-					return@intercept
-				}
-
-				if (response.isCacheable()) {
-					val cachedResponse = cacheManager.storeCacheableResponse(
-						cacheHandle,
-						response,
-						cacheStatusForwardHeader(forwardReason, stored = true),
-					)
-					if (cachedResponse != null) {
+				cacheManager.withCacheEntryLock(cacheHandle) {
+					if (useCacheOnFailure && response.status.value in 500..599) {
+						val cachedResponse = cacheManager.getCachedResponse(
+							cacheHandle,
+							scope,
+							response.request.toHttpRequestData(),
+							cacheStatusForwardHeader(forwardReason),
+						)
+						response.complete()
 						proceedWith(cachedResponse)
 						return@intercept
 					}
-				} else {
-					cacheHandle.removeFromCache()
+
+					if (response.status == HttpStatusCode.NotModified && response.request.expectNotModified()) {
+						cacheManager.updateCacheHeaders(cacheHandle, response)
+						val cachedResponse = cacheManager.getCachedResponse(
+							cacheHandle,
+							scope,
+							response.request.toHttpRequestData(),
+							cacheStatusForwardHeader(forwardReason, response.status.value),
+						)
+						response.complete()
+						proceedWith(cachedResponse)
+						return@intercept
+					}
+
+					if (response.isCacheable()) {
+						val cachedResponse = cacheManager.storeCacheableResponse(
+							cacheHandle,
+							response,
+							cacheStatusForwardHeader(forwardReason, stored = true),
+						)
+						if (cachedResponse != null) {
+							proceedWith(cachedResponse)
+							return@intercept
+						}
+					} else {
+						cacheHandle.removeFromCache()
+					}
 				}
 			}
 
