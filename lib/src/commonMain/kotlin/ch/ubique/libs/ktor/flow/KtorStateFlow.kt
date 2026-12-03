@@ -205,9 +205,9 @@ private suspend fun <T> KtorStateFlowImpl<RequestState<T>>.loadAndWait(
 		// no delay after stale load
 		return true;
 	}
-	val nextRefresh = response.nextRefreshDate() ?: response.expiresDate()
-	val backoff = response.backoff()?.coerceAtLeast(0) ?: defaultRefreshBackoff
 	val currentTimeMillis = now()
+	val nextRefresh = response.nextRefreshDate() ?: response.expiresDate(currentTimeMillis)
+	val backoff = response.backoff()?.coerceAtLeast(0) ?: defaultRefreshBackoff
 	val minDelay = if (cacheControl?.contains(CacheControl.ONLY_IF_CACHED) ?: false) {
 		(backoff - (currentTimeMillis - (response.serverDate() ?: currentTimeMillis))).coerceAtLeast(0)
 	} else {

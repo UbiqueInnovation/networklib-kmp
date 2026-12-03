@@ -21,14 +21,26 @@ fun HttpResponse.serverDate(): Long? {
 
 /**
  * Get the expiry date of this response.
+ * @param responseTime Unix timestamp in millis, for calculation of max-age expiry
  * @return Unix timestamp in millis.
  */
-fun HttpResponse.expiresDate(): Long? {
+fun HttpResponse.expiresDate(responseTime: Long): Long? {
 	return headers[HttpHeaders.XBestBefore]?.let { it.toHttpDate()?.timestamp }
 		?: headers[HttpHeaders.XAmzMetaBestBefore]?.let { it.toHttpDate()?.timestamp }
 		?: headers[HttpHeaders.XMsMetaBestbefore]?.let { it.toHttpDate()?.timestamp }
+		?: cacheControl().maxAge()?.takeIf { it > 0 }?.plus(
+			age()?.let { responseTime - it }
+				?: responseTime
+		)
 		?: headers[HttpHeaders.Expires]?.let { it.toHttpDate()?.timestamp }
-		?: cacheControl().maxAge()?.takeIf { it > 0 }?.plus(now())
+}
+
+/**
+ * Get the Age of this response
+ * @return Age in millis.
+ */
+fun HttpResponse.age(): Long? {
+	return headers[HttpHeaders.Age]?.toLongOrNull()?.times(1000)
 }
 
 /**
