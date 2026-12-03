@@ -5,11 +5,13 @@ import ch.ubique.libs.ktor.cache.CacheManager
 import ch.ubique.libs.ktor.cache.db.NetworkCacheDatabase
 import ch.ubique.libs.ktor.cache.db.RecoveringDriver
 import ch.ubique.libs.ktor.common.deleteRecursively
+import ch.ubique.libs.ktor.common.now
 import ch.ubique.libs.ktor.http.*
 import io.ktor.client.HttpClient
 import io.ktor.client.call.HttpClientCall
 import io.ktor.client.plugins.HttpClientPlugin
 import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
 import io.ktor.client.request.HttpSendPipeline
 import io.ktor.client.request.header
@@ -81,10 +83,11 @@ class Ubiquache private constructor(
 				context.attributes.put(attributeKeyCacheHandle, cacheHandle)
 
 				cacheManager.withLock(cacheHandle) {
+					val now = now()
 					if (CacheControlValue.ONLY_IF_CACHED in cacheControl) {
 						// force cached response, do not make network request
-						if (cacheHandle.hasValidCachedResource()) {
-							val cachedResponse = cacheManager.getCachedResponse(cacheHandle, scope, requestData, cacheStatusHitHeader())
+						if (cacheHandle.hasValidCachedResource(cacheControl, now)) {
+							val cachedResponse = cacheManager.getCachedResponse(cacheHandle, scope, requestData, cacheStatusHitHeader(cacheHandle.getTTL(now)))
 							proceedWithCache(cachedResponse.call)
 						} else {
 							proceedWithCachedResourceNotFound(scope)
@@ -101,9 +104,9 @@ class Ubiquache private constructor(
 						context.attributes.put(attributeKeyUseCacheOnFailure, true)
 						context.attributes.put(attributeKeyCacheStatusForwardReason, CacheStatusForwardReason.MISS)
 						context.withCacheHeader(cacheHandle)
-					} else if (cacheHandle.hasValidCachedResource()) {
+					} else if (cacheHandle.hasValidCachedResource(cacheControl, now)) {
 						// cache hit
-						val cachedResponse = cacheManager.getCachedResponse(cacheHandle, scope, requestData, cacheStatusHitHeader())
+						val cachedResponse = cacheManager.getCachedResponse(cacheHandle, scope, requestData, cacheStatusHitHeader(cacheHandle.getTTL(now)))
 						proceedWithCache(cachedResponse.call)
 						return@intercept
 					} else if (cacheHandle.cachedFilesExist()) {
@@ -119,7 +122,8 @@ class Ubiquache private constructor(
 					try {
 						proceed()
 					} catch (e: Throwable) {
-						if (context.attributes.getOrNull(attributeKeyUseCacheOnFailure) == true && cacheHandle.hasValidCachedResource()) {
+						val now = now()
+						if (context.attributes.getOrNull(attributeKeyUseCacheOnFailure) == true && cacheHandle.hasValidCachedResource(cacheControl, now)) {
 							val cachedResponse = cacheManager.getCachedResponse(
 								cacheHandle,
 								scope,
@@ -266,6 +270,16 @@ class Ubiquache private constructor(
 	 */
 	suspend fun clearCache(url: String, isPrefix: Boolean = false) {
 		getCacheManager().clearCache(url, isPrefix)
+	}
+
+
+	/**
+	 * Synchronously check if a request exists in the Cache.
+	 * Does not validate whether the cache entry has already expired.
+	 */
+	fun hasCached(requestData: HttpRequestData): Boolean {
+		val cacheHandle = getCacheManager().obtainCacheHandle(requestData)
+		return cacheHandle.cachedFilesExist()
 	}
 
 	/**
