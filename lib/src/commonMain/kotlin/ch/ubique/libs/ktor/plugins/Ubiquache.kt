@@ -50,6 +50,7 @@ class Ubiquache private constructor(
 		private val attributeKeyCacheHandle = AttributeKey<CacheHandle>("CacheHandle")
 		private val attributeKeyUseCacheOnFailure = AttributeKey<Boolean>("UseCacheOnFailure")
 		private val attributeKeyCacheStatusForwardReason = AttributeKey<String>("CacheStatusForwardReason")
+		internal val attributeKeyCacheStatusHitTTL = AttributeKey<Long>("CacheStatusHitTTL") // corresponds to Cache-Status ttl, but in millis instead of seconds
 		internal val attributeKeyUbiquacheApplied = AttributeKey<Boolean>("UbiquacheApplied")
 
 		override fun prepare(block: Config.() -> Unit): Ubiquache {
@@ -87,6 +88,7 @@ class Ubiquache private constructor(
 					cacheManager.withCacheEntryLock(cacheHandle) {
 						// force cached response, do not make network request
 						if (cacheHandle.hasValidCachedResource(cacheControl, now)) {
+							context.attributes.put(attributeKeyCacheStatusHitTTL, cacheHandle.getTTL(now))
 							val cachedResponse = cacheManager.getCachedResponse(cacheHandle, scope, requestData, cacheStatusHitHeader(cacheHandle.getTTL(now)))
 							proceedWithCache(cachedResponse.call)
 						} else {
@@ -108,6 +110,7 @@ class Ubiquache private constructor(
 							context.withCacheHeader(cacheHandle)
 						} else if (cacheHandle.hasValidCachedResource(cacheControl, now)) {
 							// cache hit
+							context.attributes.put(attributeKeyCacheStatusHitTTL, cacheHandle.getTTL(now))
 							val cachedResponse = cacheManager.getCachedResponse(cacheHandle, scope, requestData, cacheStatusHitHeader(cacheHandle.getTTL(now)))
 							proceedWithCache(cachedResponse.call)
 							return@intercept

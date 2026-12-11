@@ -172,6 +172,59 @@ class KtorStateFlowTest {
 	}
 
 	@Test
+	fun fromCache_repeatRequestOnExpiry() = runTest {
+		withServer { number, request ->
+			respond(
+				content = "#$number",
+				headers = headers {
+					header(HttpHeaders.CacheControl, "max-age=10")
+				}
+			)
+		}.testUbiquache { client ->
+			run {
+				val stateFlow = ktorStateFlow<String> { cacheControl ->
+					client.get("http://test/") {
+						cacheControl(cacheControl)
+					}
+				}
+				stateFlow.test {
+					val loading = awaitItem()
+					assertIs<RequestState.Loading>(loading)
+
+					val result = awaitItem()
+					assertIs<RequestState.Result<String>>(result)
+					assertEquals("#1", result.data)
+				}
+				assertEquals(1, responseHistory.size)
+			}
+			skipTime(8.seconds)
+			run {
+				val stateFlow = ktorStateFlow<String>(defaultRefreshBackoff = 0) { cacheControl ->
+					client.get("http://test/") {
+						cacheControl(cacheControl)
+					}
+				}
+				stateFlow.test {
+					val loading = awaitItem()
+					assertIs<RequestState.Loading>(loading)
+					val resultCache = awaitItem()
+					assertIs<RequestState.Result<String>>(resultCache)
+					assertEquals("#1", resultCache.data)
+
+					val resultRefreshed = awaitItem()
+					assertIs<RequestState.Result<String>>(resultRefreshed)
+					assertEquals("#2", resultRefreshed.data)
+
+					// Check that no further refresh events are produced immediately
+					delay(1.seconds)
+					ensureAllEventsConsumed()
+				}
+				assertEquals(2, responseHistory.size)
+			}
+		}
+	}
+
+	@Test
 	fun staleWhileRevalidate() = runTest {
 		withServer { number, request ->
 			respond(

@@ -2,7 +2,6 @@ package ch.ubique.libs.ktor.flow
 
 import ch.ubique.libs.ktor.cache.extensions.backoff
 import ch.ubique.libs.ktor.cache.extensions.cacheControlValues
-import ch.ubique.libs.ktor.cache.extensions.cacheHitTTL
 import ch.ubique.libs.ktor.cache.extensions.expiresDate
 import ch.ubique.libs.ktor.cache.extensions.nextRefreshDate
 import ch.ubique.libs.ktor.cache.extensions.serverDate
@@ -27,8 +26,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.io.IOException
 import kotlin.coroutines.CoroutineContext
-import kotlin.math.max
-import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
 
 /**
@@ -185,7 +182,7 @@ private suspend fun <T> KtorStateFlowImpl<RequestState<T>>.loadAndWait(
 	}
 	response.throwIfNotSuccessful()
 
-	val ttl = response.cacheHitTTL()
+	val ttl = response.call.request.attributes.getOrNull(Ubiquache.attributeKeyCacheStatusHitTTL)
 	val maxAllowedStale = response.cacheControlValues().let {
 		// Treat stale-if-error like stale-while-revalidate.
 		// Better than ignoring it, but more compliant would be to only emit the stale response if the subsequent load errors.
@@ -206,7 +203,7 @@ private suspend fun <T> KtorStateFlowImpl<RequestState<T>>.loadAndWait(
 		return true;
 	}
 	val currentTimeMillis = now()
-	val nextRefresh = response.nextRefreshDate() ?: response.expiresDate(currentTimeMillis)
+	val nextRefresh = response.nextRefreshDate() ?: ttl?.plus(currentTimeMillis) ?: response.expiresDate(currentTimeMillis)
 	val backoff = response.backoff()?.coerceAtLeast(0) ?: defaultRefreshBackoff
 	val minDelay = if (cacheControl?.contains(CacheControl.ONLY_IF_CACHED) ?: false) {
 		(backoff - (currentTimeMillis - (response.serverDate() ?: currentTimeMillis))).coerceAtLeast(0)
