@@ -103,12 +103,12 @@ internal class CacheManager(
 		}
 	}
 
-	internal fun formattedHead(statusLine: StatusLine, headers: Headers): String {
+	private fun formattedHead(statusLine: StatusLine, headers: Headers): String {
 		return statusLine.toString() + "\r\n" + headers.flattenEntries()
 			.joinToString(separator = "\r\n") { it.first + ": " + it.second }
 	}
 
-	internal fun parseFormattedHead(head: List<String>, injectHeader: Headers? = null): Pair<StatusLine, Headers> {
+	private fun parseFormattedHead(head: List<String>, injectHeader: Headers? = null): Pair<StatusLine, Headers> {
 		// status line
 		val statusLine = StatusLine.parse(head.first())
 
@@ -135,7 +135,7 @@ internal class CacheManager(
 		}
 	}
 
-	internal val headersExcludedForUpdate = listOf(
+	private val headersExcludedForUpdate = listOf(
 		HttpHeaders.ContentLength,
 		HttpHeaders.ContentEncoding,
 		HttpHeaders.ContentType,
