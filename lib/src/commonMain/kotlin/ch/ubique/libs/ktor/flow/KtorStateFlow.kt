@@ -196,7 +196,14 @@ private suspend fun <T> KtorStateFlowImpl<RequestState<T>>.loadAndWait(
 		return true
 	}
 
-	emit(Result(resultTransform(response)))
+	val result = runCatching { resultTransform(response) }.onFailure { exception ->
+		// don't emit Error state after transform failure for stale response
+		if (exception !is CancellationException && ttl != null && ttl < 0) {
+			return@loadAndWait true
+		}
+	}.getOrThrow()
+
+	emit(Result(result))
 
 	if (ttl != null && ttl < 0) {
 		// no delay after stale load
