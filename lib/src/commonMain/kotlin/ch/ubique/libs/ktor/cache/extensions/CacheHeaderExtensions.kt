@@ -21,6 +21,13 @@ fun HttpResponse.serverDate(): Long? {
 
 /**
  * Get the expiry date of this response.
+ * @return Unix timestamp in millis.
+ */
+@Deprecated("Pass in the relevant responseTime explicitly, to make time computations consistent")
+fun HttpResponse.expiresDate(): Long? = expiresDate(now())
+
+/**
+ * Get the expiry date of this response.
  * @param responseTime Unix timestamp in millis, for calculation of max-age expiry
  * @return Unix timestamp in millis.
  */
