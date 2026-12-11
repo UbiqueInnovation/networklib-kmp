@@ -15,6 +15,7 @@ import ch.ubique.libs.ktor.common.writeTextAtomic
 import io.ktor.http.HeaderValue
 import io.ktor.http.Headers
 import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.CancellationException
 import kotlinx.io.Source
 import kotlinx.io.files.Path
 
@@ -88,11 +89,14 @@ internal class CacheHandle(
 		val head = updateHead(headCacheFile.readLines())
 		try {
 			headCacheFile.writeTextAtomic(head)
-		} catch (e: Exception) {
+		} catch (e: CancellationException) {
+			throw e
+		} catch (_: Exception) {
 			return
 		}
+		val fileSize = headCacheFile.size() + bodyCacheFile.size()
 		cacheMetadata.apply {
-			db.update(lastAccess, nextRefresh, expires, etag, lastModified, cacheTag)
+			db.update(lastAccess, nextRefresh, expires, etag, lastModified, fileSize, cacheTag)
 		}
 	}
 
