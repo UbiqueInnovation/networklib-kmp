@@ -19,6 +19,7 @@ import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.request
 import io.ktor.http.*
 import io.ktor.util.date.GMTDate
+import io.ktor.util.filter
 import io.ktor.util.flattenEntries
 import io.ktor.util.sha1
 import io.ktor.utils.io.ByteReadChannel
@@ -70,11 +71,18 @@ internal class CacheManager(
 		return Path(cacheDirectory, "$cacheTag.body")
 	}
 
-	suspend inline fun <R> withLock(handle: CacheHandle, block: () -> R): R {
-		return tagLock.withLock(handle.cacheTag) {
-			block()
-		}
-	}
+
+	/** Ensure that only one request for a specific cache tag is active at one time */
+	suspend inline fun <R> withSingleFlight(handle: CacheHandle, block: () -> R): R =
+		tagLock.withSingleFlight(handle.cacheTag, block)
+
+	/**
+	 * Protect access to the cache entry and the associated files.
+	 *
+	 * Lock order: when using both withSingleFlight and withCacheEntry, acquire single flight lock first.
+	 */
+	suspend inline fun <R> withCacheEntryLock(handle: CacheHandle, block: () -> R): R =
+		tagLock.withCacheEntryLock(handle.cacheTag, block)
 
 	/**
 	 * Store the response if it qualifies for caching. Returns a response instance that can be used further.
@@ -83,9 +91,7 @@ internal class CacheManager(
 		val cacheMetadata = response.getCacheMetadata()
 
 		if (now() < cacheMetadata.expires || cacheMetadata.etag != null || cacheMetadata.lastModified != null) {
-			val head = StatusLine.get(response).toString() + "\r\n" +
-					response.headers.flattenEntries().joinToString(separator = "\r\n") { it.first + ": " + it.second }
-
+			val head = formattedHead(StatusLine.get(response), response.headers)
 			val bodyStream = response.bodyAsChannel()
 
 			cacheDirectory.ensureDirectory()
@@ -97,17 +103,52 @@ internal class CacheManager(
 		}
 	}
 
-	internal fun updateCacheHeaders(handle: CacheHandle, response: HttpResponse) {
-		handle.updateCacheMetadata(response.getCacheMetadata())
+	private fun formattedHead(statusLine: StatusLine, headers: Headers): String {
+		return statusLine.toString() + "\r\n" + headers.flattenEntries()
+			.joinToString(separator = "\r\n") { it.first + ": " + it.second }
 	}
 
+	private fun parseFormattedHead(head: List<String>, injectHeader: Headers? = null): Pair<StatusLine, Headers> {
+		// status line
+		val statusLine = StatusLine.parse(head.first())
+
+		// headers
+		val headers = Headers.build {
+			for (headerLine in head.drop(1)) {
+				val (name, value) = headerLine.split(':', limit = 2)
+				append(name.trim(), value.trim())
+			}
+			injectHeader?.let {
+				appendAll(it)
+			}
+		}
+		return Pair(statusLine, headers)
+	}
+
+	internal fun updateCacheHeaders(handle: CacheHandle, response: HttpResponse) {
+		handle.updateCacheMetadata(response.getCacheMetadata()) { oldHead: List<String> ->
+			val (oldStatusLine, oldHeaders) = parseFormattedHead(oldHead)
+			formattedHead(oldStatusLine, Headers.build {
+				appendAll(response.headers.filter { key, value -> !headersExcludedForUpdate.contains(key) })
+				appendAll(oldHeaders.filter { key, value -> headersExcludedForUpdate.contains(key) })
+			})
+		}
+	}
+
+	private val headersExcludedForUpdate = listOf(
+		HttpHeaders.ContentLength,
+		HttpHeaders.ContentEncoding,
+		HttpHeaders.ContentType,
+	)
+
 	private fun HttpResponse.getCacheMetadata(): CacheMetadata {
-		val backoffDate = backoff()?.plus(now())
-		val expires = (expiresDate() ?: 0L).coerceAtLeast(backoffDate)
+		val now = now()
+		val backoffDate = backoff()?.plus(now)
+		val expires = (expiresDate(now) ?: 0L).coerceAtLeast(backoffDate).coerceAtLeast(now)
 		val nextRefresh = (nextRefreshDate() ?: expires).coerceAtLeast(backoffDate)
 		val etag = headers[HttpHeaders.ETag]
 		val lastModified = headers[HttpHeaders.LastModified]?.let { it.toHttpDate()?.timestamp }
-		return CacheMetadata(now(), nextRefresh, expires, etag, lastModified)
+		return CacheMetadata(now, nextRefresh, expires, etag, lastModified)
 	}
 
 	fun getCachedResponse(handle: CacheHandle, client: HttpClient, request: HttpRequestData, injectHeader: Headers? = null): HttpResponse {
@@ -118,19 +159,7 @@ internal class CacheManager(
 	private fun readCachedResponse(handle: CacheHandle, client: HttpClient, request: HttpRequestData, injectHeader: Headers? = null): HttpResponse? {
 		val (head, body) = handle.getCachedData() ?: return null
 
-		// status line
-		val statusLine = StatusLine.parse(head.first())
-
-		// headers
-		val headers = headers {
-			for (headerLine in head.drop(1)) {
-				val (name, value) = headerLine.split(':', limit = 2)
-				append(name.trim(), value.trim())
-			}
-			injectHeader?.let {
-				appendAll(it)
-			}
-		}
+		val (statusLine, headers) = parseFormattedHead(head, injectHeader)
 
 		val nowDate = GMTDate(now())
 		val response = object : HttpResponse() {
@@ -227,7 +256,7 @@ internal class CacheManager(
 	 * Remove the cached file and its data in the cache database.
 	 */
 	private suspend fun removeCachedResource(cacheTag: String) {
-		tagLock.withLock(cacheTag) {
+		tagLock.withCacheEntryLock(cacheTag) {
 			// delete database record
 			database.remove(cacheTag)
 			// delete files

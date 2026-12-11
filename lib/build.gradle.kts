@@ -18,7 +18,7 @@ kotlin {
     android {
         namespace = "ch.ubique.libs.ktor"
         compileSdk = 36
-        minSdk = 23
+        minSdk = 26
 
         optimization {
             consumerKeepRules.apply {
