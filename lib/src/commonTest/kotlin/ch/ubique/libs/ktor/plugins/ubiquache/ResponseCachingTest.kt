@@ -10,6 +10,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headers
 import io.ktor.util.date.GMTDate
+import kotlinx.coroutines.job
 import kotlin.test.*
 
 class ResponseCachingTest {
@@ -40,6 +41,7 @@ class ResponseCachingTest {
 					val response = client.getMockResponseBlocking()
 					assertEquals("novzudfg", response.bodyAsTextBlocking())
 					assertEquals(1, requestHistory.size)
+					assertTrue(responseHistory.single().callContext.job.isCompleted, "Caching should complete the original network response")
 				}
 				run {
 					val response = client.getMockResponseBlocking()
