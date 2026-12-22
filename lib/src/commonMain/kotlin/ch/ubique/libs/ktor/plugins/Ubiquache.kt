@@ -172,6 +172,7 @@ class Ubiquache private constructor(
 						cacheStatusForwardHeader(forwardReason, stored = true),
 					)
 					if (cachedResponse != null) {
+						response.complete()
 						proceedWith(cachedResponse)
 						return@intercept
 					}
